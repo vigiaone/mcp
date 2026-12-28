@@ -12,7 +12,7 @@ include:
   # go:image: the image for amd64 and arm64 (ci-templates)
   - project: 'open/base/ci-templates'
     file: '/go-image.yml'
-    ref: main
+    ref: sbom
 stages: [security, test, build]
 
 # images/mcp belongs to another project: never publish under the name of this one
