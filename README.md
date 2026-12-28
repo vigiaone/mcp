@@ -152,12 +152,12 @@ changes; `X.Y.Z` moves when that version is built again, and `latest` with every
 platform, attached in the registry. To read it without pulling the image:
 
 ```sh
-docker buildx imagetools inspect registry.gutocarvalho.net/images/vigia-mcp:latest \
+docker buildx imagetools inspect registry.gutocarvalho.net/images/vigia-mcp:0.1.0 \
   --format '{{json (index .SBOM "linux/amd64").SPDX}}' > vigia-mcp.spdx.json
 ```
 
 `trivy sbom vigia-mcp.spdx.json` lists the vulnerabilities known today in the Go modules. For the packages of the base
-image too, scan the image itself: `trivy image registry.gutocarvalho.net/images/vigia-mcp:latest`.
+image too, scan the image itself: `trivy image registry.gutocarvalho.net/images/vigia-mcp:0.1.0`.
 
 ## Development
 
