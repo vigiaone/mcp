@@ -1,0 +1,5 @@
+.env
+modules
+/mcp
+/vigia-mcp
+.claude/worktrees/

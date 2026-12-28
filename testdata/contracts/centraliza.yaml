@@ -1,0 +1,729 @@
+openapi: 3.1.0
+info:
+  title: vigia API
+  version: "1"
+  summary: What the family's apps reported to vigia, per organization.
+  description: |
+    Read-only, tokens only: `Authorization: Bearer vigia-one_...`, made on the server with
+    `centraliza token add <consumer> --scope read --scope org:<slug>` (decision 0004). A token
+    reads only the organizations it names; any other one, and one that doesn't exist, answer
+    the same 404. Start with `GET /api/v1/orgs`.
+
+    The data is what the organization's pages show (retracted registra rounds left out, links
+    only when they are web links, the same filters). The reported objects keep the shape of
+    goweb's `report` package (the batch contract the apps send).
+
+    Shape shared by every app of the family (open/base/goweb, docs/api-standard.md): JSON
+    objects that carry `version`; lists under their own name with `total`, `limit` and
+    `offset`; times in RFC 3339 UTC or `null`; errors as `{"error", "message"}`.
+  license:
+    name: MIT
+    identifier: MIT
+servers:
+  - url: /
+security:
+  - bearer: []
+tags:
+  - name: organizations
+  - name: reports
+  - name: meta
+paths:
+  /api/v1/orgs:
+    get:
+      tags: [organizations]
+      operationId: listOrgs
+      summary: The organizations this token may read
+      description: Only the organizations named in the token's scopes that exist, by slug, one page at a time.
+      parameters:
+        - $ref: "#/components/parameters/limit"
+        - $ref: "#/components/parameters/offset"
+      responses:
+        "200":
+          description: One page of the organizations, by slug.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [version, items, total, limit, offset]
+                properties:
+                  version: {type: string}
+                  items:
+                    type: array
+                    items: {$ref: "#/components/schemas/OrgRef"}
+                  total: {type: integer}
+                  limit: {type: integer}
+                  offset: {type: integer}
+        "400": {$ref: "#/components/responses/BadParameter"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "500": {$ref: "#/components/responses/Internal"}
+  /api/v1/orgs/{org}:
+    get:
+      tags: [organizations]
+      operationId: getOrg
+      summary: An organization's installations and their state
+      description: |
+        The organization's page: every installation (one app at the client) with its state.
+        `active` reported recently; `quiet` an app that reports on a schedule went silent for
+        longer than it should (atualiza 3 h, monitora 1 h, rastreia two missed checks); `never`
+        has not reported yet; `revoked` its token was revoked. registra reports only news and is
+        never quiet; so is a rastreia older than 0.23, which sends no rounds.
+      parameters:
+        - $ref: "#/components/parameters/org"
+      responses:
+        "200":
+          description: The organization.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [version, org, stats, installations]
+                properties:
+                  version: {type: string}
+                  org: {$ref: "#/components/schemas/OrgRef"}
+                  stats:
+                    type: object
+                    description: Installations not revoked, and items the platform refused.
+                    required: [total, active, quiet, dropped]
+                    properties:
+                      total: {type: integer}
+                      active: {type: integer}
+                      quiet: {type: integer, description: Quiet or never seen.}
+                      dropped: {type: integer, description: Items refused (over the cap or malformed).}
+                  installations:
+                    type: array
+                    items: {$ref: "#/components/schemas/Installation"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "500": {$ref: "#/components/responses/Internal"}
+  /api/v1/orgs/{org}/monitora:
+    get:
+      tags: [reports]
+      operationId: getMonitora
+      summary: The last status monitora sent (fleet checks)
+      description: |
+        monitora sends after every run (every 20 minutes, its quiet window included). `status`
+        is null until the first one. `ok` is keys that are fine; `cut` says the problem list is
+        shorter than the counts (monitora cut it to fit).
+      parameters:
+        - $ref: "#/components/parameters/org"
+      responses:
+        "200":
+          description: The last status.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [version, org, received_at, status, ok, cut]
+                properties:
+                  version: {type: string}
+                  org: {$ref: "#/components/schemas/OrgRef"}
+                  received_at: {$ref: "#/components/schemas/TimeOrNull"}
+                  status:
+                    oneOf:
+                      - {$ref: "#/components/schemas/MonitoraStatus"}
+                      - {type: "null"}
+                  ok: {type: integer}
+                  cut: {type: boolean}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "500": {$ref: "#/components/responses/Internal"}
+  /api/v1/orgs/{org}/fareja:
+    get:
+      tags: [reports]
+      operationId: getFareja
+      summary: The last round fareja sent for each forge (counts only)
+      description: >-
+        fareja sends after each forge's round, once a day. Counts only: the findings name other
+        people's repositories, so their details stay behind fareja's own panel. `forges` is empty
+        until the first round; at most 20, by name.
+      parameters:
+        - $ref: "#/components/parameters/org"
+      responses:
+        "200":
+          description: Each forge's last round.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [version, org, forges]
+                properties:
+                  version: {type: string}
+                  org: {$ref: "#/components/schemas/OrgRef"}
+                  forges:
+                    type: array
+                    items: {$ref: "#/components/schemas/FarejaForge"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "500": {$ref: "#/components/responses/Internal"}
+  /api/v1/orgs/{org}/inspeciona:
+    get:
+      tags: [reports]
+      operationId: getInspeciona
+      summary: The last collection inspeciona sent for each Kubernetes cluster (counts only)
+      description: >-
+        inspeciona sends after each cluster's collection, once a day. Counts only: which image or
+        workload is vulnerable, and to what, stays behind inspeciona's own panel. `clusters` is
+        empty until the first collection; at most 20, by name.
+      parameters:
+        - $ref: "#/components/parameters/org"
+      responses:
+        "200":
+          description: Each cluster's last collection.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [version, org, clusters]
+                properties:
+                  version: {type: string}
+                  org: {$ref: "#/components/schemas/OrgRef"}
+                  clusters:
+                    type: array
+                    items: {$ref: "#/components/schemas/InspecionaCluster"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "500": {$ref: "#/components/responses/Internal"}
+  /api/v1/orgs/{org}/valida:
+    get:
+      tags: [reports]
+      operationId: getValida
+      summary: The scans valida ran on each target (counts only)
+      description: >-
+        valida sends after each scan, usually once a week for each target. Counts only: what was
+        found, and at which address, stays behind valida's own panel. `targets` is each target's
+        last scan, those that need a look first; `rounds` the last 30 scans, newest first.
+      parameters:
+        - $ref: "#/components/parameters/org"
+      responses:
+        "200":
+          description: The last scans.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [version, org, targets, rounds]
+                properties:
+                  version: {type: string}
+                  org: {$ref: "#/components/schemas/OrgRef"}
+                  targets:
+                    type: array
+                    items: {$ref: "#/components/schemas/ValidaRound"}
+                  rounds:
+                    type: array
+                    items: {$ref: "#/components/schemas/ValidaRound"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "500": {$ref: "#/components/responses/Internal"}
+  /api/v1/orgs/{org}/atende:
+    get:
+      tags: [reports]
+      operationId: getAtende
+      summary: Atende's last round over the mirrors (counts only)
+      description: >-
+        atende sends every round. Counts only: titles, authors and addresses stay behind atende's
+        own panel, and vulnerabilities reported in private are in none of the numbers.
+      parameters:
+        - $ref: "#/components/parameters/org"
+      responses:
+        "200":
+          description: The last round; null before the first.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [version, org, received_at, round]
+                properties:
+                  version: {type: string}
+                  org: {$ref: "#/components/schemas/OrgRef"}
+                  received_at: {$ref: "#/components/schemas/TimeOrNull"}
+                  round:
+                    oneOf:
+                      - {$ref: "#/components/schemas/AtendeRound"}
+                      - {type: "null"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "500": {$ref: "#/components/responses/Internal"}
+  /api/v1/orgs/{org}/atualiza:
+    get:
+      tags: [reports]
+      operationId: getAtualiza
+      summary: The last round atualiza sent (images behind upstream)
+      description: atualiza sends every hour. `round` is null until the first one.
+      parameters:
+        - $ref: "#/components/parameters/org"
+      responses:
+        "200":
+          description: The last round.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [version, org, received_at, round]
+                properties:
+                  version: {type: string}
+                  org: {$ref: "#/components/schemas/OrgRef"}
+                  received_at: {$ref: "#/components/schemas/TimeOrNull"}
+                  round:
+                    oneOf:
+                      - {$ref: "#/components/schemas/AtualizaRound"}
+                      - {type: "null"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "500": {$ref: "#/components/responses/Internal"}
+  /api/v1/orgs/{org}/rastreia:
+    get:
+      tags: [reports]
+      operationId: listRastreiaFindings
+      summary: The vulnerabilities rastreia found in what the organization runs, and its last check
+      description: |
+        Newest last seen first. `stats` counts every finding, before the filters. `round` is
+        rastreia's last check (when it ran, its schedule, whether it went well), sent after every
+        check; null until the first one, or with a rastreia older than 0.23. A read covers the
+        newest findings up to 16 MiB of them (thousands): `stats` and `total` describe that window.
+      parameters:
+        - $ref: "#/components/parameters/org"
+        - name: q
+          in: query
+          description: Text in the id, the products or the summary (case ignored).
+          schema: {type: string, maxLength: 100}
+        - name: kev
+          in: query
+          description: 1 keeps only findings in CISA's KEV catalog.
+          schema: {type: string, enum: ["0", "1"]}
+        - name: open
+          in: query
+          description: 1 keeps only findings with no fix, or only a partial one.
+          schema: {type: string, enum: ["0", "1"]}
+        - $ref: "#/components/parameters/limit"
+        - $ref: "#/components/parameters/offset"
+      responses:
+        "200":
+          description: One page of findings.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [version, org, stats, findings, total, limit, offset, received_at, round]
+                properties:
+                  version: {type: string}
+                  org: {$ref: "#/components/schemas/OrgRef"}
+                  stats:
+                    type: object
+                    required: [total, kev, week]
+                    properties:
+                      total: {type: integer}
+                      kev: {type: integer}
+                      week: {type: integer, description: First seen in the last 7 days.}
+                  findings:
+                    type: array
+                    items: {$ref: "#/components/schemas/RastreiaFinding"}
+                  received_at: {$ref: "#/components/schemas/TimeOrNull"}
+                  round:
+                    oneOf:
+                      - {$ref: "#/components/schemas/RastreiaRound"}
+                      - {type: "null"}
+                  total: {type: integer, description: Findings that passed the filters.}
+                  limit: {type: integer}
+                  offset: {type: integer}
+        "400": {$ref: "#/components/responses/BadParameter"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "500": {$ref: "#/components/responses/Internal"}
+  /api/v1/orgs/{org}/registra:
+    get:
+      tags: [reports]
+      operationId: listRegistraRounds
+      summary: The published update rounds registra sent (what was updated, and when)
+      description: |
+        Newest first; retracted rounds are left out. With a filter, a round keeps only the
+        items that pass and disappears when none does. `stats` counts before the filter.
+        A read covers the newest 1,000 rounds (and at most 8 MiB of them): `stats` and
+        `total` describe that window.
+      parameters:
+        - $ref: "#/components/parameters/org"
+        - name: filter
+          in: query
+          description: bolha or gcn (the item's family, "both" counts for each), or sec (security fixes).
+          schema: {type: string, enum: [bolha, gcn, sec]}
+        - $ref: "#/components/parameters/limit"
+        - $ref: "#/components/parameters/offset"
+      responses:
+        "200":
+          description: One page of rounds.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [version, org, stats, rounds, total, limit, offset]
+                properties:
+                  version: {type: string}
+                  org: {$ref: "#/components/schemas/OrgRef"}
+                  stats:
+                    type: object
+                    required: [week, security, rounds]
+                    properties:
+                      week: {type: integer, description: Items published in the last 7 days.}
+                      security: {type: integer, description: Security items in the last 30 days.}
+                      rounds: {type: integer, description: Published rounds.}
+                  rounds:
+                    type: array
+                    items: {$ref: "#/components/schemas/RegistraRound"}
+                  total: {type: integer, description: Rounds that passed the filter.}
+                  limit: {type: integer}
+                  offset: {type: integer}
+        "400": {$ref: "#/components/responses/BadParameter"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "500": {$ref: "#/components/responses/Internal"}
+  /api/v1/health:
+    get:
+      tags: [meta]
+      operationId: getHealth
+      summary: The platform's health (database)
+      responses:
+        "200":
+          description: ok or degraded.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Health"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "503":
+          description: down.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Health"}
+  /api/v1/openapi.json:
+    get:
+      tags: [meta]
+      operationId: getOpenAPI
+      summary: This document, as JSON (public)
+      security: []
+      responses:
+        "200":
+          description: The OpenAPI document.
+          content:
+            application/json:
+              schema: {type: object}
+components:
+  securitySchemes:
+    bearer:
+      type: http
+      scheme: bearer
+      description: "`vigia-one_<id>_<secret>`, one per consumer: `centraliza token add <consumer> --scope read --scope org:<slug> [--days N]`."
+  parameters:
+    org:
+      name: org
+      in: path
+      required: true
+      description: The organization's slug (see listOrgs).
+      schema: {type: string, pattern: "^[a-z][a-z0-9-]{1,30}$"}
+    limit:
+      name: limit
+      in: query
+      schema: {type: integer, minimum: 1, maximum: 200, default: 50}
+    offset:
+      name: offset
+      in: query
+      schema: {type: integer, minimum: 0, maximum: 1000000, default: 0}
+  responses:
+    BadParameter:
+      description: A parameter out of range (`bad_parameter`).
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Problem"}
+    Unauthorized:
+      description: No token, or a bad or expired one (`unauthorized`); 429 after repeated bad tokens.
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Problem"}
+    Forbidden:
+      description: The token lacks the `read` scope (`forbidden`).
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Problem"}
+    NotFound:
+      description: No such organization, or one this token may not read (`not_found`, the same answer).
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Problem"}
+    Internal:
+      description: Something failed on the server (`internal`); the detail is logged, never sent.
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Problem"}
+  schemas:
+    Problem:
+      type: object
+      required: [error]
+      properties:
+        error: {type: string, description: A stable code.}
+        message: {type: string, description: For people; may change.}
+    TimeOrNull:
+      type: [string, "null"]
+      format: date-time
+    OrgRef:
+      type: object
+      required: [slug, name]
+      properties:
+        slug: {type: string}
+        name: {type: string}
+    Installation:
+      type: object
+      required: [id, component, name, instance, app_version, latest_version, update_available, runtime, state, cadence, dropped, created_at, last_seen_at, revoked_at, panel_url]
+      properties:
+        id: {type: integer}
+        component: {type: string, enum: [monitora, atualiza, rastreia, registra, fareja, inspeciona, valida, atende]}
+        name: {type: string, description: The name given when it was installed.}
+        instance: {type: string, description: The name the app reports for itself.}
+        app_version: {type: string, description: The app's version in its last report.}
+        latest_version: {type: string, description: "The latest released version of the module (X.Y.Z-BUILD), looked up once a day; empty before the first lookup, with updates.check off, or for a revoked installation."}
+        update_available: {type: boolean, description: "latest_version is a later X.Y.Z than app_version. Another build of the same version does not count."}
+        runtime: {type: string, enum: ["", kubernetes, docker, podman, host], description: "Where the app said it runs in its last report; host is directly on the machine, empty when it did not say (an older version)."}
+        state: {type: string, enum: [active, quiet, never, revoked]}
+        cadence: {type: string, enum: [hourly, runs, every, news], description: "hourly (atualiza), runs (monitora, after every run), every (rastreia, after every check, every `every_hours`; fareja and inspeciona, a round of each forge or cluster every 24 h) or news (sends only when there is something new)."}
+        every_hours: {type: integer, description: "With cadence every: the app's schedule, a check every N hours."}
+        dropped: {type: integer}
+        created_at: {$ref: "#/components/schemas/TimeOrNull"}
+        last_seen_at: {$ref: "#/components/schemas/TimeOrNull"}
+        revoked_at: {$ref: "#/components/schemas/TimeOrNull"}
+        panel_url: {type: string, description: "The app's own panel, where alerts and notifications are set up (set with centraliza install url); empty when none was set or the installation is revoked. It may be on the client's internal network."}
+    MonitoraStatus:
+      type: object
+      required: [at, hosts, checks, keys, alerting, pending]
+      properties:
+        at: {type: string, format: date-time, description: When the run ended.}
+        hosts: {type: integer}
+        checks: {type: integer}
+        keys: {type: integer, description: "Stored keys (host, check, subject)."}
+        alerting: {type: integer, description: Keys failing past their min_duration.}
+        pending: {type: integer, description: Keys failing, still inside it.}
+        acked: {type: integer, description: Of the problems, silenced by an ack.}
+        problems:
+          type: array
+          description: Alerting first, then the oldest; at most 300.
+          items:
+            type: object
+            required: [host, check, state, since]
+            properties:
+              host: {type: string}
+              check: {type: string}
+              subject: {type: string}
+              state: {type: string, enum: [ALERTING, PENDING]}
+              since: {type: string, format: date-time}
+              info: {type: string, description: The short message of the last run, never command output.}
+              ack: {type: string, description: "mute or renotify, when silenced."}
+        watches:
+          type: array
+          description: "What monitora watches (monitora 4.1+): each built-in check, at the limits in use; at most 50."
+          items:
+            type: object
+            required: [check, what, alert]
+            properties:
+              check: {type: string, description: "The names it reports, as \"disk · inode\"."}
+              what: {$ref: "#/components/schemas/MonitoraText"}
+              alert: {$ref: "#/components/schemas/MonitoraText"}
+        declared:
+          type: array
+          description: "How many checks of each declared type monitora's file holds; at most 50."
+          items:
+            type: object
+            required: [type, count]
+            properties:
+              type: {type: string}
+              count: {type: integer}
+    MonitoraText:
+      type: object
+      required: [en, pt]
+      properties:
+        en: {type: string}
+        pt: {type: string}
+    FarejaForge:
+      type: object
+      required: [name, received_at, kind, at, state, repos, read, open, serious, new, pending_accounts, new_repos_7d]
+      properties:
+        name: {type: string, description: "The forge's name in fareja's config file."}
+        received_at: {$ref: "#/components/schemas/TimeOrNull"}
+        kind: {type: string, enum: [gitlab, forgejo]}
+        at: {type: string, format: date-time, description: When the round finished.}
+        state: {type: string, enum: [complete, interrupted, failed]}
+        first_round: {type: boolean, description: "The forge's first look: what it found is baseline."}
+        repos: {type: integer}
+        read: {type: integer, description: Repositories whose content was read in full this round.}
+        failed: {type: integer}
+        open: {type: integer, description: Findings open now.}
+        serious: {type: integer}
+        new: {type: integer, description: Open and not baseline.}
+        by_kind: {type: object, additionalProperties: {type: integer}, description: "Open findings by kind (PE, BIN, PAT, WF, SCHED, REL, PKG, PAGES, HEAVY)."}
+        pending_accounts: {type: integer}
+        new_repos_7d: {type: integer}
+    InspecionaCluster:
+      type: object
+      required: [name, received_at, at, state, images, rebuild, unscanned, open, new, appeared, resolved]
+      properties:
+        name: {type: string, description: "The cluster's name in inspeciona's config file."}
+        received_at: {$ref: "#/components/schemas/TimeOrNull"}
+        at: {type: string, format: date-time, description: When the collection was stored or given up.}
+        state: {type: string, enum: [complete, partial, failed]}
+        first_collection: {type: boolean, description: "The cluster's first: what it found is baseline."}
+        not_read: {type: array, items: {type: string}, description: Kinds this collection could not read in full.}
+        images: {type: integer, description: Images in use.}
+        rebuild: {type: integer, description: "Of them, the organization's own with a fix for the system packages."}
+        unscanned: {type: integer, description: Workloads running without a vulnerability report.}
+        open: {type: integer, description: Findings open now.}
+        new: {type: integer, description: Open and not baseline.}
+        appeared: {type: integer, description: Findings that appeared in this collection.}
+        resolved: {type: integer, description: Findings over in this collection.}
+        by_kind: {type: object, additionalProperties: {type: object, additionalProperties: {type: integer}}, description: "Open findings by kind (VULN, SECRET, CONFIG, RBAC, NODE, COMPL) and severity (critical, high, medium, low, unknown)."}
+    ValidaRound:
+      type: object
+      required: [received_at, target, at, trigger, valid, seconds, requests, new, resolved, open]
+      properties:
+        received_at: {$ref: "#/components/schemas/TimeOrNull"}
+        target: {type: string, description: "The target's name in valida."}
+        at: {type: string, format: date-time, description: When the scan ended.}
+        trigger: {type: string, enum: [schedule, manual]}
+        valid: {type: boolean, description: The scan went to the end with the app answering.}
+        reason: {type: string, description: "Why it does not count (brake_slow, time_limit, outside_the_window...)."}
+        seconds: {type: integer}
+        requests: {type: integer}
+        new: {type: integer, description: Findings that appeared in this scan.}
+        resolved: {type: integer, description: Findings over in this scan.}
+        open: {type: integer, description: "Findings open after it, the accepted ones left out."}
+        by_severity: {type: object, additionalProperties: {type: integer}, description: "Open findings by severity (critical, high, medium, low)."}
+        next: {type: string, format: date-time, description: The next scheduled scan.}
+    AtendeRound:
+      type: object
+      required: [at, every_minutes, seconds, new_7d, closed_7d, sources]
+      properties:
+        at: {type: string, format: date-time, description: When the round started.}
+        every_minutes: {type: integer, description: Minutes between rounds.}
+        seconds: {type: integer}
+        new_7d: {type: integer, description: Items first seen in the last 7 days.}
+        closed_7d: {type: integer, description: Items closed in the last 7 days.}
+        sources:
+          type: array
+          items:
+            type: object
+            required: [name, kind, mirrors, issues, prs, alerts]
+            properties:
+              name: {type: string}
+              kind: {type: string, enum: [github, forgejo]}
+              mirrors: {type: integer, description: Repositories read there.}
+              failed: {type: integer, description: "Of them, not read in full by the last round."}
+              issues: {type: integer, description: Open now.}
+              prs: {type: integer, description: Open now.}
+              alerts: {type: integer, description: "Security alerts open now."}
+              serious: {type: integer, description: "Of the alerts, critical or high."}
+    AtualizaRound:
+      type: object
+      required: [at, total, behind]
+      properties:
+        at: {type: string, format: date-time}
+        total: {type: integer, description: Images seen.}
+        behind: {type: integer, description: Updates before grouping.}
+        major: {type: integer}
+        new: {type: integer, description: Announced since the last report.}
+        updates:
+          type: array
+          items:
+            type: object
+            required: [name, image, tag, latest]
+            properties:
+              name: {type: string}
+              image: {type: string}
+              tag: {type: string, description: What runs.}
+              latest: {type: string, description: The latest stable upstream.}
+              level: {type: string, enum: [major, minor, patch]}
+              pin: {type: string, description: The newest release within the pinned line.}
+              data: {type: boolean, description: The app keeps state.}
+              new: {type: boolean}
+              where: {type: array, items: {type: string}}
+              from: {type: array, items: {type: string}}
+    RastreiaRound:
+      type: object
+      required: [at, every_hours, ok]
+      properties:
+        at: {type: string, format: date-time, description: When the check ran.}
+        every_hours: {type: integer, description: "The schedule: a check every N hours (1-24)."}
+        ok: {type: boolean, description: No source or notifier failed.}
+        errors: {type: integer, description: "Failures and sources unavailable in this check (a count; the text is never sent)."}
+        sources: {type: array, items: {type: string}, description: "The sources asked: nvd, kev, ghsa, debian."}
+        matched: {type: integer, description: CVEs that matched a watched product.}
+        critical: {type: integer}
+        new: {type: integer, description: Critical findings first recorded by this check.}
+    RastreiaFinding:
+      type: object
+      required: [id, new, product, summary, first_seen, last_seen]
+      properties:
+        id: {type: string, description: The CVE or advisory id.}
+        new: {type: boolean, description: First seen in the last 7 days.}
+        product: {type: string}
+        products: {type: array, items: {type: string}}
+        summary: {type: string}
+        score: {type: number}
+        severity: {type: string}
+        kev: {type: boolean}
+        kev_added: {type: string, format: date-time}
+        published: {type: string, format: date-time}
+        updated: {type: string, format: date-time}
+        fixed: {type: array, items: {type: string}, description: Versions that fix it.}
+        unfixed: {type: boolean, description: A source says an affected line has no fix yet.}
+        urls: {type: array, items: {type: string}, description: Web links only.}
+        sources: {type: array, items: {type: string}}
+        first_seen: {type: string, format: date-time}
+        last_seen: {type: string, format: date-time}
+    RegistraRound:
+      type: object
+      required: [id, status]
+      properties:
+        id: {type: string}
+        status: {type: string, enum: [published]}
+        published_at: {type: string, format: date-time}
+        note: {type: string}
+        note_en: {type: string}
+        post_url: {type: string, description: The public post (web links only).}
+        items:
+          type: array
+          items:
+            type: object
+            required: [app, name, from, to]
+            properties:
+              app: {type: string}
+              name: {type: string}
+              component: {type: string}
+              family: {type: string, enum: [bolha, gcn, both]}
+              from: {type: string}
+              to: {type: string}
+              level: {type: string, enum: [patch, minor, major, rebuild]}
+              security: {type: boolean}
+              note: {type: string}
+              note_en: {type: string}
+              url: {type: string, description: A host name, when valid.}
+              upstream: {type: string, description: The release notes (web links only, otherwise empty).}
+    Health:
+      type: object
+      required: [app, version, status, checks]
+      properties:
+        app: {type: string}
+        version: {type: string}
+        status: {type: string, enum: [ok, degraded, down]}
+        checks:
+          type: object
+          additionalProperties:
+            type: object
+            required: [status]
+            properties:
+              status: {type: string, enum: [ok, degraded, down]}
+              detail: {type: string}
+              at: {$ref: "#/components/schemas/TimeOrNull"}

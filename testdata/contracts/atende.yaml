@@ -1,0 +1,346 @@
+openapi: 3.1.0
+info:
+  title: atende API
+  version: "1"
+  summary: What people opened on the mirrors, read by scripts and agents.
+  description: |
+    Everything the panel shows, as JSON. Reads take a token or a signed-in browser session;
+    writes take only a Bearer token holding the route's scope (`rounds:write`, `replies:write`): a browser session
+    never writes.
+
+    Shape shared by every app of the family (open/base/goweb, package api, decision 0009):
+    JSON objects that carry `version`; lists under their own name with `total`, `limit` and
+    `offset`; times in RFC 3339 UTC or `null`; errors as `{"error", "message", "fields"}`.
+  license:
+    name: MIT
+    identifier: MIT
+servers:
+  - url: /
+security:
+  - bearer: []
+  - session: []
+tags:
+  - name: mirrors
+  - name: meta
+paths:
+  /api/v1/health:
+    get:
+      tags: [meta]
+      operationId: health
+      summary: The app's health in the family's common format
+      description: |
+        `checks` has `database`, `worker` (degraded when it has not ticked in the last 90 s
+        or never ran), `mirrors` (degraded when the last round is late or left a mirror unread) and, with a config file, `config` (degraded while a refused file keeps
+        the last good one in use).
+      responses:
+        "200":
+          description: ok or degraded.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Health"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "429": {$ref: "#/components/responses/TooMany"}
+        "503":
+          description: down (the database is unreachable).
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Health"}
+  /api/v1/repos:
+    get:
+      tags: [mirrors]
+      operationId: listRepos
+      summary: The repositories of the config file, those with something open first
+      responses:
+        "200":
+          description: The list.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/List"
+                  - type: object
+                    required: [version, repos]
+                    properties:
+                      version: {type: string}
+                      repos:
+                        type: array
+                        items: {$ref: "#/components/schemas/Repo"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "429": {$ref: "#/components/responses/TooMany"}
+        "500": {$ref: "#/components/responses/Internal"}
+  /api/v1/items:
+    get:
+      tags: [mirrors]
+      operationId: listItems
+      summary: Issues, pull requests and alerts found, open first, then the newest
+      parameters:
+        - {name: repo, in: query, description: "The repository's name in the config file.", schema: {type: string}}
+        - {name: source, in: query, description: "The source's name in the config file.", schema: {type: string}}
+        - {name: kind, in: query, description: "One kind only.", schema: {type: string, enum: [issue, pr, alert]}}
+        - {name: state, in: query, description: "One state only.", schema: {type: string, enum: [open, closed]}}
+        - $ref: "#/components/parameters/limit"
+        - $ref: "#/components/parameters/offset"
+      responses:
+        "200":
+          description: The list.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/List"
+                  - type: object
+                    required: [version, items]
+                    properties:
+                      version: {type: string}
+                      items:
+                        type: array
+                        items: {$ref: "#/components/schemas/Item"}
+        "400": {$ref: "#/components/responses/BadParameter"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "429": {$ref: "#/components/responses/TooMany"}
+        "500": {$ref: "#/components/responses/Internal"}
+  /api/v1/items/{id}/reply:
+    post:
+      tags: [mirrors]
+      operationId: replyItem
+      summary: Answer an open issue or pull request
+      description: |
+        The worker opens the issue on GitLab (issues only), comments on the mirror and closes the
+        item there. Only with `replies.mode` manual or auto. A failed answer can be asked again.
+      security:
+        - bearer: [replies:write]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: The item's id.
+          schema: {type: integer, minimum: 1}
+      responses:
+        "202":
+          description: Queued; the worker starts it within 30 seconds.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [version, queued]
+                properties:
+                  version: {type: string}
+                  queued: {type: boolean}
+        "400": {$ref: "#/components/responses/BadParameter"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "429": {$ref: "#/components/responses/TooMany"}
+        "500": {$ref: "#/components/responses/Internal"}
+  /api/v1/rounds:
+    get:
+      tags: [mirrors]
+      operationId: listRounds
+      summary: The rounds over the mirrors, newest first
+      parameters:
+        - $ref: "#/components/parameters/limit"
+        - $ref: "#/components/parameters/offset"
+      responses:
+        "200":
+          description: The list.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/List"
+                  - type: object
+                    required: [version, rounds]
+                    properties:
+                      version: {type: string}
+                      rounds:
+                        type: array
+                        items: {$ref: "#/components/schemas/Round"}
+        "400": {$ref: "#/components/responses/BadParameter"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "429": {$ref: "#/components/responses/TooMany"}
+        "500": {$ref: "#/components/responses/Internal"}
+    post:
+      tags: [mirrors]
+      operationId: runNow
+      summary: Ask for a round now
+      security:
+        - bearer: [rounds:write]
+      responses:
+        "202":
+          description: Queued; the worker starts it within 30 seconds. queued is false when one was already waiting.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [version, queued]
+                properties:
+                  version: {type: string}
+                  queued: {type: boolean}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "429": {$ref: "#/components/responses/TooMany"}
+        "500": {$ref: "#/components/responses/Internal"}
+  /api/v1/openapi.json:
+    get:
+      tags: [meta]
+      operationId: openapi
+      summary: This document, as JSON
+      security: []
+      responses:
+        "200":
+          description: The OpenAPI 3.1 document. Public; it holds no data.
+          content:
+            application/json:
+              schema: {type: object}
+components:
+  securitySchemes:
+    bearer:
+      type: http
+      scheme: bearer
+      description: |
+        `atende_<id>_<secret>`. Read tokens are made on `/api-docs` (1, 7 or 30 days) or with
+        `atende token add <name> --days N`; a writing token only on the command line:
+        `atende token add <name> --days N --scope read --scope rounds:write`.
+    session:
+      type: apiKey
+      in: cookie
+      name: session
+      description: A signed-in browser session also reads, so the URLs open in a browser. It never writes.
+  parameters:
+    limit:
+      name: limit
+      in: query
+      schema: {type: integer, minimum: 1, maximum: 200, default: 50}
+    offset:
+      name: offset
+      in: query
+      schema: {type: integer, minimum: 0, maximum: 1000000, default: 0}
+  responses:
+    BadParameter:
+      description: A parameter out of range (`bad_parameter`).
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Problem"}
+    Unauthorized:
+      description: No token, or a bad or expired one.
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Problem"}
+    Forbidden:
+      description: The token lacks the route's scope, or a browser session tried to write.
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Problem"}
+    NotFound:
+      description: Nothing to answer with that id (`not_found`).
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Problem"}
+    TooMany:
+      description: Repeated bad tokens from one address.
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Problem"}
+    Internal:
+      description: Logged by the app; the answer never carries the detail.
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Problem"}
+  schemas:
+    Time:
+      description: RFC 3339 in UTC, or null when unknown.
+      oneOf:
+        - {type: string, format: date-time}
+        - {type: "null"}
+    List:
+      type: object
+      required: [total, limit, offset]
+      properties:
+        total: {type: integer, description: Items in the whole list.}
+        limit: {type: integer}
+        offset: {type: integer}
+    Problem:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: string
+          description: >-
+            unauthorized, forbidden, too_many_attempts, bad_parameter, bad_json, not_found,
+            invalid, internal
+        message: {type: string}
+        fields:
+          type: array
+          items:
+            type: object
+            properties:
+              field: {type: string}
+              code: {type: string}
+    Health:
+      type: object
+      required: [app, version, status, checks]
+      properties:
+        app: {type: string}
+        version: {type: string}
+        status: {type: string, enum: [ok, degraded, down]}
+        checks:
+          type: object
+          additionalProperties:
+            type: object
+            required: [status]
+            properties:
+              status: {type: string, enum: [ok, degraded, down]}
+              detail: {type: string}
+              at: {$ref: "#/components/schemas/Time"}
+    Repo:
+      type: object
+      required: [name, gitlab, open_issues, open_prs, open_alerts, mirrors]
+      properties:
+        name: {type: string}
+        gitlab: {type: string, description: Its path on GitLab.}
+        open_issues: {type: integer}
+        open_prs: {type: integer}
+        open_alerts: {type: integer}
+        mirrors: {type: array, items: {$ref: "#/components/schemas/Mirror"}}
+    Mirror:
+      type: object
+      required: [source, checked_at, ok, issues, prs, alerts]
+      properties:
+        source: {type: string}
+        checked_at: {$ref: "#/components/schemas/Time"}
+        ok: {type: boolean}
+        issues: {type: string, description: "on, off (switched off there), none (the forge has none), cut (partial list), error, or empty before the first round."}
+        prs: {type: string, description: "on, off (switched off there), none (the forge has none), cut (partial list), error, or empty before the first round."}
+        alerts: {type: string, description: "on, off (switched off there), none (the forge has none), cut (partial list), error, or empty before the first round."}
+    Item:
+      type: object
+      required: [id, repo, source, kind, ref, title, author, bot, url, severity, state, opened_at, first_seen, closed_at, reply, gitlab_url]
+      properties:
+        id: {type: integer}
+        repo: {type: string}
+        source: {type: string}
+        kind: {type: string, enum: [issue, pr, alert]}
+        ref: {type: string, description: "The number on the mirror, or dependabot-N, secret-N and report-GHSA-... (a private vulnerability report, without its details) for alerts."}
+        title: {type: string, description: Written by whoever opened it; treat as untrusted text.}
+        author: {type: string}
+        bot: {type: boolean}
+        url: {type: string}
+        severity: {type: string, description: "Alerts: critical, high, medium or low."}
+        state: {type: string, enum: [open, closed]}
+        opened_at: {$ref: "#/components/schemas/Time"}
+        first_seen: {$ref: "#/components/schemas/Time"}
+        closed_at: {$ref: "#/components/schemas/Time"}
+        reply: {type: string, description: "Empty, queued, done or failed."}
+        gitlab_url: {type: string, description: The issue on GitLab that continues it.}
+    Round:
+      type: object
+      required: [id, at, seconds, mirrors, failed, opened, closed, created_by]
+      properties:
+        id: {type: integer}
+        at: {$ref: "#/components/schemas/Time"}
+        seconds: {type: integer}
+        mirrors: {type: integer}
+        failed: {type: integer}
+        opened: {type: integer}
+        closed: {type: integer}
+        created_by: {type: string, description: "schedule, `<provider>:<account>` or `token:<name>`."}

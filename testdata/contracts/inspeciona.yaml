@@ -1,0 +1,820 @@
+openapi: 3.1.0
+info:
+  title: inspeciona API
+  version: "1"
+  summary: What is wrong in a Kubernetes cluster, for scripts and agents; and where its collector delivers.
+  description: |
+    Everything the panel shows, as JSON. Reads take a token or a signed-in browser session;
+    writes take only a Bearer token holding the route's scope (`findings:write` to ignore a
+    finding, `collections:write` to deliver a collection): a browser session never writes.
+
+    A collection is delivered in three steps: begin it, send its items in parts, finish it. Each
+    step may be repeated. Nothing changes until the worker has processed a finished collection,
+    and a kind that was not read in full never resolves anything.
+
+    Shape shared by every app of the family (open/base/goweb, package api, decision 0009):
+    JSON objects that carry `version`; lists under their own name with `total`, `limit` and
+    `offset`; times in RFC 3339 UTC or `null`; errors as `{"error", "message", "fields"}`.
+  license:
+    name: MIT
+    identifier: MIT
+servers:
+  - url: /
+security:
+  - bearer: []
+  - session: []
+tags:
+  - name: read
+  - name: collect
+  - name: meta
+paths:
+  /api/v1/health:
+    get:
+      tags: [meta]
+      operationId: health
+      summary: The app's health in the family's common format
+      description: |
+        `checks` has `database`, `worker` (degraded when it has not ticked in the last 90 s
+        or never ran), `collections` (degraded when a cluster has sent nothing for `stale_hours`
+        or its last collection was partial) and, with a config file, `config` (degraded while a refused file keeps
+        the last good one in use).
+      responses:
+        "200":
+          description: ok or degraded.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Health"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "429": {$ref: "#/components/responses/TooMany"}
+        "503":
+          description: down (the database is unreachable).
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Health"}
+  /api/v1/summary:
+    get:
+      tags: [read]
+      operationId: summary
+      summary: Every cluster as of its last collection, and what changed
+      responses:
+        "200":
+          description: One entry per cluster of the config file.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [version, clusters]
+                properties:
+                  version: {type: string}
+                  clusters:
+                    type: array
+                    items: {$ref: "#/components/schemas/Cluster"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "429": {$ref: "#/components/responses/TooMany"}
+        "500": {$ref: "#/components/responses/Internal"}
+  /api/v1/findings:
+    get:
+      tags: [read]
+      operationId: listFindings
+      summary: The findings, worst first
+      parameters:
+        - $ref: "#/components/parameters/cluster"
+        - name: state
+          in: query
+          schema: {type: string, enum: [open, ignored, excepted, gone, all], default: open}
+        - name: kind
+          in: query
+          schema: {type: string, enum: [VULN, SECRET, CONFIG, RBAC, NODE, COMPL]}
+        - name: severity
+          in: query
+          schema: {type: string, enum: [critical, high, medium, low, unknown]}
+        - name: q
+          in: query
+          description: Part of the image or resource, the CVE or check, or the package.
+          schema: {type: string, maxLength: 200}
+        - name: fixable
+          in: query
+          description: Only with a version that fixes it.
+          schema: {type: string, enum: ["1"]}
+        - name: new
+          in: query
+          description: Only what appeared after the first collection.
+          schema: {type: string, enum: ["1"]}
+        - name: opened_in
+          in: query
+          description: Only what this collection opened (with state=all to include what is over).
+          schema: {type: integer, minimum: 1}
+        - name: gone_in
+          in: query
+          description: Only what this collection resolved (with state=gone).
+          schema: {type: integer, minimum: 1}
+        - $ref: "#/components/parameters/limit"
+        - $ref: "#/components/parameters/offset"
+      responses:
+        "200":
+          description: A page of the list.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/List"
+                  - type: object
+                    required: [version, findings]
+                    properties:
+                      version: {type: string}
+                      findings:
+                        type: array
+                        items: {$ref: "#/components/schemas/Finding"}
+        "400": {$ref: "#/components/responses/BadParameter"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "429": {$ref: "#/components/responses/TooMany"}
+        "500": {$ref: "#/components/responses/Internal"}
+  /api/v1/findings/{id}/ignore:
+    post:
+      tags: [read]
+      operationId: ignoreFinding
+      summary: Ignore a finding until it is resolved
+      security:
+        - bearer: [findings:write]
+      parameters:
+        - $ref: "#/components/parameters/id"
+      responses:
+        "200":
+          description: The finding as it is now.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [version, finding]
+                properties:
+                  version: {type: string}
+                  finding: {$ref: "#/components/schemas/Finding"}
+        "400": {$ref: "#/components/responses/BadParameter"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "429": {$ref: "#/components/responses/TooMany"}
+        "500": {$ref: "#/components/responses/Internal"}
+    delete:
+      tags: [read]
+      operationId: reopenFinding
+      summary: Open an ignored finding again
+      security:
+        - bearer: [findings:write]
+      parameters:
+        - $ref: "#/components/parameters/id"
+      responses:
+        "200":
+          description: The finding as it is now.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [version, finding]
+                properties:
+                  version: {type: string}
+                  finding: {$ref: "#/components/schemas/Finding"}
+        "400": {$ref: "#/components/responses/BadParameter"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "429": {$ref: "#/components/responses/TooMany"}
+        "500": {$ref: "#/components/responses/Internal"}
+  /api/v1/images:
+    get:
+      tags: [read]
+      operationId: listImages
+      summary: The images in use, with every vulnerability counted
+      parameters:
+        - $ref: "#/components/parameters/cluster"
+        - name: list
+          in: query
+          description: rebuild is our own images (own_images) whose OS packages have a fix.
+          schema: {type: string, enum: [all, rebuild], default: all}
+        - $ref: "#/components/parameters/limit"
+        - $ref: "#/components/parameters/offset"
+      responses:
+        "200":
+          description: A page of the list.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/List"
+                  - type: object
+                    required: [version, images]
+                    properties:
+                      version: {type: string}
+                      images:
+                        type: array
+                        items: {$ref: "#/components/schemas/Image"}
+        "400": {$ref: "#/components/responses/BadParameter"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "429": {$ref: "#/components/responses/TooMany"}
+        "500": {$ref: "#/components/responses/Internal"}
+  /api/v1/benchmarks:
+    get:
+      tags: [read]
+      operationId: listBenchmarks
+      summary: The compliance reports and each node's CIS run
+      parameters:
+        - $ref: "#/components/parameters/cluster"
+        - $ref: "#/components/parameters/limit"
+        - $ref: "#/components/parameters/offset"
+      responses:
+        "200":
+          description: A page of the list.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/List"
+                  - type: object
+                    required: [version, benchmarks]
+                    properties:
+                      version: {type: string}
+                      benchmarks:
+                        type: array
+                        items: {$ref: "#/components/schemas/Benchmark"}
+        "400": {$ref: "#/components/responses/BadParameter"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "429": {$ref: "#/components/responses/TooMany"}
+        "500": {$ref: "#/components/responses/Internal"}
+  /api/v1/collections:
+    get:
+      tags: [read]
+      operationId: listCollections
+      summary: The collections, newest first
+      parameters:
+        - $ref: "#/components/parameters/cluster"
+        - $ref: "#/components/parameters/limit"
+        - $ref: "#/components/parameters/offset"
+      responses:
+        "200":
+          description: A page of the list.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/List"
+                  - type: object
+                    required: [version, collections]
+                    properties:
+                      version: {type: string}
+                      collections:
+                        type: array
+                        items: {$ref: "#/components/schemas/Collection"}
+        "400": {$ref: "#/components/responses/BadParameter"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "429": {$ref: "#/components/responses/TooMany"}
+        "500": {$ref: "#/components/responses/Internal"}
+    post:
+      tags: [collect]
+      operationId: beginCollection
+      summary: Begin a collection
+      description: >-
+        A collection of the same cluster still open is given up. The token also holds
+        `cluster:<name>` for the cluster it delivers.
+      security:
+        - bearer: [collections:write]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/Begin"}
+      responses:
+        "201":
+          description: Open; use its id in the next steps.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [version, collection]
+                properties:
+                  version: {type: string}
+                  collection: {$ref: "#/components/schemas/Delivery"}
+        "400": {$ref: "#/components/responses/BadBody"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "413": {$ref: "#/components/responses/TooLarge"}
+        "422": {$ref: "#/components/responses/Invalid"}
+        "429": {$ref: "#/components/responses/TooMany"}
+        "500": {$ref: "#/components/responses/Internal"}
+  /api/v1/collections/{id}/items:
+    post:
+      tags: [collect]
+      operationId: addItems
+      summary: Send one part of a collection
+      description: The same part sent again replaces itself. A body has at most 1 MiB and 5000 items, a collection 8 MiB and 30000 rows (items and what they list).
+      security:
+        - bearer: [collections:write]
+      parameters:
+        - $ref: "#/components/parameters/id"
+        - name: part
+          in: query
+          required: true
+          description: The part's number, from 1.
+          schema: {type: integer, minimum: 1, maximum: 1000}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/Part"}
+      responses:
+        "200":
+          description: Kept.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [version, part, items]
+                properties:
+                  version: {type: string}
+                  part: {type: integer}
+                  items: {type: integer}
+        "400": {$ref: "#/components/responses/BadBody"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "413": {$ref: "#/components/responses/TooLarge"}
+        "422": {$ref: "#/components/responses/Invalid"}
+        "429": {$ref: "#/components/responses/TooMany"}
+        "500": {$ref: "#/components/responses/Internal"}
+  /api/v1/collections/{id}/finish:
+    post:
+      tags: [collect]
+      operationId: finishCollection
+      summary: Finish a collection, saying what was read in full
+      security:
+        - bearer: [collections:write]
+      parameters:
+        - $ref: "#/components/parameters/id"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/Finish"}
+      responses:
+        "202":
+          description: Queued for the worker. Finishing again changes nothing.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [version, collection]
+                properties:
+                  version: {type: string}
+                  collection: {$ref: "#/components/schemas/Delivery"}
+        "400": {$ref: "#/components/responses/BadBody"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "413": {$ref: "#/components/responses/TooLarge"}
+        "422": {$ref: "#/components/responses/Invalid"}
+        "429": {$ref: "#/components/responses/TooMany"}
+        "500": {$ref: "#/components/responses/Internal"}
+  /api/v1/exceptions:
+    get:
+      tags: [read]
+      operationId: listExceptions
+      summary: What is expected
+      parameters:
+        - $ref: "#/components/parameters/limit"
+        - $ref: "#/components/parameters/offset"
+      responses:
+        "200":
+          description: A page of the list.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/List"
+                  - type: object
+                    required: [version, exceptions]
+                    properties:
+                      version: {type: string}
+                      exceptions:
+                        type: array
+                        items: {$ref: "#/components/schemas/Exception"}
+        "400": {$ref: "#/components/responses/BadParameter"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "429": {$ref: "#/components/responses/TooMany"}
+        "500": {$ref: "#/components/responses/Internal"}
+  /api/v1/openapi.json:
+    get:
+      tags: [meta]
+      operationId: openapi
+      summary: This document, as JSON
+      security: []
+      responses:
+        "200":
+          description: The OpenAPI 3.1 document. Public; it holds no data.
+          content:
+            application/json:
+              schema: {type: object}
+components:
+  securitySchemes:
+    bearer:
+      type: http
+      scheme: bearer
+      description: |
+        `inspeciona_<id>_<secret>`. Read tokens are made on `/api-docs` (1, 7 or 30 days) or with
+        `inspeciona token add <name> --days N`; a writing token only on the command line:
+        `inspeciona token add <name> --days N --scope collections:write`.
+    session:
+      type: apiKey
+      in: cookie
+      name: session
+      description: A signed-in browser session also reads, so the URLs open in a browser. It never writes.
+  parameters:
+    id:
+      name: id
+      in: path
+      required: true
+      description: The id.
+      schema: {type: integer, minimum: 1}
+    cluster:
+      name: cluster
+      in: query
+      description: One cluster's name; every cluster when left out.
+      schema: {type: string}
+    limit:
+      name: limit
+      in: query
+      schema: {type: integer, minimum: 1, maximum: 200, default: 50}
+    offset:
+      name: offset
+      in: query
+      schema: {type: integer, minimum: 0, maximum: 1000000, default: 0}
+  responses:
+    BadParameter:
+      description: A parameter out of range (`bad_parameter`).
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Problem"}
+    BadBody:
+      description: 'Not one JSON object with known fields only (`bad_json`).'
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Problem"}
+    Unauthorized:
+      description: No token, or a bad or expired one.
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Problem"}
+    Forbidden:
+      description: The token lacks the route's scope, or a browser session tried to write.
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Problem"}
+    NotFound:
+      description: No such finding or collection (`not_found`).
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Problem"}
+    Invalid:
+      description: '`invalid`: `message` says what broke the contract, and `fields` which field of a begin.'
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Problem"}
+    Conflict:
+      description: >-
+        The collection is not open (`not_open`), or a part is missing (`parts_missing`), or
+        earlier ones of the cluster still wait for the worker (`busy`).
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Problem"}
+    TooLarge:
+      description: The body, or the whole collection, is over the limit (`too_large`).
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Problem"}
+    TooMany:
+      description: Repeated bad tokens from one address.
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Problem"}
+    Internal:
+      description: Logged by the app; the answer never carries the detail.
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Problem"}
+  schemas:
+    Delivery:
+      type: object
+      description: All the collector is told of its collection.
+      required: [id, cluster, state]
+      properties:
+        id: {type: integer}
+        cluster: {type: string}
+        state: {type: string}
+    Time:
+      description: RFC 3339 in UTC, or null when unknown.
+      oneOf:
+        - {type: string, format: date-time}
+        - {type: "null"}
+    List:
+      type: object
+      required: [total, limit, offset]
+      properties:
+        total: {type: integer, description: Items in the whole list.}
+        limit: {type: integer}
+        offset: {type: integer}
+    Problem:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: string
+          description: >-
+            unauthorized, forbidden, too_many_attempts, bad_parameter, bad_json, not_found,
+            not_open, parts_missing, too_large, invalid, internal
+        message: {type: string}
+        fields:
+          type: array
+          items:
+            type: object
+            properties:
+              field: {type: string}
+              code: {type: string}
+    Health:
+      type: object
+      required: [app, version, status, checks]
+      properties:
+        app: {type: string}
+        version: {type: string}
+        status: {type: string, enum: [ok, degraded, down]}
+        checks:
+          type: object
+          additionalProperties:
+            type: object
+            required: [status]
+            properties:
+              status: {type: string, enum: [ok, degraded, down]}
+              detail: {type: string}
+              at: {$ref: "#/components/schemas/Time"}
+    Counts:
+      type: object
+      additionalProperties: false
+      required: [critical, high, medium, low, unknown]
+      properties:
+        critical: {type: integer}
+        high: {type: integer}
+        medium: {type: integer}
+        low: {type: integer}
+        unknown: {type: integer}
+    Source:
+      type: object
+      additionalProperties: false
+      required: [ok, reports, totals]
+      properties:
+        ok: {type: boolean, description: Read in full.}
+        reports: {type: integer}
+        totals: {$ref: "#/components/schemas/Counts"}
+    Cluster:
+      type: object
+      required: [name, last_collection, open, new, by_severity, by_kind, to_rebuild, appeared, resolved]
+      properties:
+        name: {type: string}
+        last_collection:
+          oneOf:
+            - {$ref: "#/components/schemas/Collection"}
+            - {type: "null"}
+        open: {type: integer}
+        new: {type: integer, description: Open and not there at the first collection.}
+        by_severity: {type: object, additionalProperties: {type: integer}}
+        by_kind: {type: object, description: "By kind, then by severity.", additionalProperties: {type: object, additionalProperties: {type: integer}}}
+        to_rebuild: {type: integer}
+        appeared: {type: array, items: {$ref: "#/components/schemas/Change"}}
+        resolved: {type: array, items: {$ref: "#/components/schemas/Change"}}
+    Change:
+      type: object
+      required: [kind, resource, findings, critical, fixable]
+      properties:
+        kind: {type: string, enum: [VULN, SECRET, CONFIG, RBAC, NODE, COMPL]}
+        resource: {type: string}
+        findings: {type: integer, description: Critical and high.}
+        critical: {type: integer}
+        fixable: {type: integer}
+    Finding:
+      type: object
+      required: [id, cluster, kind, severity, resource, ident, package, installed, fixed, title, state, baseline, first_seen, last_seen, gone_at, ignored_by]
+      properties:
+        id: {type: integer}
+        cluster: {type: string}
+        kind: {type: string, enum: [VULN, SECRET, CONFIG, RBAC, NODE, COMPL]}
+        severity: {type: string, enum: [critical, high, medium, low, unknown]}
+        resource: {type: string, description: "An image without its tag, namespace/Type/name, a node or a benchmark."}
+        ident: {type: string, description: "The CVE, the check, the rule or the control."}
+        package: {type: string, description: "The package, or the file of a secret."}
+        installed: {type: string}
+        fixed: {type: string, description: "The version that fixes it, or empty."}
+        title: {type: string}
+        state: {type: string, enum: [open, ignored, excepted, gone]}
+        baseline: {type: boolean, description: There when its kind was first read.}
+        first_seen: {$ref: "#/components/schemas/Time"}
+        last_seen: {$ref: "#/components/schemas/Time"}
+        gone_at: {$ref: "#/components/schemas/Time"}
+        ignored_by: {type: string}
+    Image:
+      type: object
+      required: [cluster, repo, tag, digest, os, workloads, counts, os_fixable, first_seen, last_seen]
+      properties:
+        cluster: {type: string}
+        repo: {type: string}
+        tag: {type: string}
+        digest: {type: string}
+        os: {type: string}
+        workloads: {type: array, items: {type: string}}
+        counts: {$ref: "#/components/schemas/Counts"}
+        os_fixable:
+          type: object
+          description: OS packages with a fix, which rebuilding the image takes.
+          required: [critical, high]
+          properties:
+            critical: {type: integer}
+            high: {type: integer}
+        first_seen: {$ref: "#/components/schemas/Time"}
+        last_seen: {$ref: "#/components/schemas/Time"}
+    Benchmark:
+      type: object
+      required: [cluster, name, node, pass, fail, warn, run_at]
+      properties:
+        cluster: {type: string}
+        name: {type: string}
+        node: {type: string, description: Empty for a report of the whole cluster.}
+        pass: {type: integer}
+        fail: {type: integer}
+        warn: {type: integer}
+        run_at: {$ref: "#/components/schemas/Time"}
+    Collection:
+      type: object
+      required: [id, cluster, state, first_collection, created_by, collector, started_at, finished_at, sources, not_read, images, open, critical, high, new_findings, gone, counts, unscanned, error]
+      properties:
+        id: {type: integer}
+        cluster: {type: string}
+        state: {type: string, enum: [receiving, queued, complete, partial, failed, interrupted]}
+        first_collection: {type: boolean}
+        created_by: {type: string}
+        collector: {type: string, description: Its version.}
+        started_at: {$ref: "#/components/schemas/Time"}
+        finished_at: {$ref: "#/components/schemas/Time"}
+        sources: {type: object, additionalProperties: {$ref: "#/components/schemas/Source"}}
+        not_read: {type: array, items: {type: string, enum: [VULN, SECRET, CONFIG, RBAC, NODE, COMPL]}}
+        images: {type: integer}
+        open: {type: integer}
+        critical: {type: integer}
+        high: {type: integer}
+        new_findings: {type: integer}
+        gone: {type: integer}
+        counts: {type: object, description: "By kind, then by severity.", additionalProperties: {type: object, additionalProperties: {type: integer}}}
+        unscanned: {type: array, description: Workloads running with no vulnerability report., items: {type: string}}
+        error: {type: string}
+    Exception:
+      type: object
+      required: [id, cluster, kind, resource, ident, one_finding, reason, created_by, created_at]
+      properties:
+        id: {type: integer}
+        cluster: {type: string, description: Empty for every cluster.}
+        kind: {type: string}
+        resource: {type: string}
+        ident: {type: string}
+        one_finding: {type: boolean}
+        reason: {type: string}
+        created_by: {type: string}
+        created_at: {$ref: "#/components/schemas/Time"}
+    Begin:
+      type: object
+      additionalProperties: false
+      required: [schema, cluster, started_at, collector, listed, unknown_score]
+      properties:
+        schema: {type: integer, const: 1}
+        cluster: {type: string}
+        started_at: {type: string, format: date-time}
+        collector: {type: string, maxLength: 60}
+        listed: {type: array, items: {type: string, enum: [critical, high, medium, low, unknown]}}
+        unknown_score: {type: number, minimum: 0, maximum: 10}
+    Finish:
+      type: object
+      additionalProperties: false
+      required: [parts, sources]
+      properties:
+        parts: {type: integer, minimum: 0, maximum: 1000}
+        sources: {type: object, description: By kind; a kind left out was not read., additionalProperties: {$ref: "#/components/schemas/Source"}}
+    Part:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items:
+          type: array
+          minItems: 1
+          maxItems: 5000
+          items: {$ref: "#/components/schemas/Item"}
+    Item:
+      type: object
+      description: Exactly one of the four. Rows of the same image or resource in several items add up.
+      additionalProperties: false
+      properties:
+        image: {$ref: "#/components/schemas/SentImage"}
+        secrets: {$ref: "#/components/schemas/SentSecrets"}
+        resource: {$ref: "#/components/schemas/SentResource"}
+        benchmark: {$ref: "#/components/schemas/SentBenchmark"}
+    SentImage:
+      type: object
+      additionalProperties: false
+      required: [repo, tag, digest, os, workloads, counts, vulns]
+      properties:
+        repo: {type: string, maxLength: 400}
+        tag: {type: string, maxLength: 400}
+        digest: {type: string, maxLength: 400}
+        os: {type: string, maxLength: 400}
+        workloads:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [namespace, kind, name]
+            properties:
+              namespace: {type: string, maxLength: 400}
+              kind: {type: string, maxLength: 400}
+              name: {type: string, maxLength: 400}
+              job: {type: boolean}
+        counts: {$ref: "#/components/schemas/Counts"}
+        vulns:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [id, package, version, severity]
+            properties:
+              id: {type: string, maxLength: 400}
+              package: {type: string, maxLength: 400}
+              version: {type: string, maxLength: 400}
+              fixed: {type: string, maxLength: 400}
+              severity: {type: string, enum: [critical, high, medium, low, unknown]}
+              title: {type: string}
+              os: {type: boolean, description: An OS package.}
+    SentSecrets:
+      type: object
+      description: Which rule, in which file; never the text that matched.
+      additionalProperties: false
+      required: [repo, tag, rows]
+      properties:
+        repo: {type: string, maxLength: 400}
+        tag: {type: string, maxLength: 400, description: "The image's tag, as in its own item."}
+        rows:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [rule, severity, title, target]
+            properties:
+              rule: {type: string, maxLength: 400}
+              severity: {type: string, enum: [critical, high, medium, low, unknown]}
+              title: {type: string}
+              target: {type: string}
+    SentResource:
+      type: object
+      additionalProperties: false
+      required: [kind, namespace, type, name, checks]
+      properties:
+        kind: {type: string, enum: [CONFIG, RBAC]}
+        namespace: {type: string, maxLength: 400}
+        type: {type: string, maxLength: 400}
+        name: {type: string, maxLength: 400}
+        checks:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [id, severity, title]
+            properties:
+              id: {type: string, maxLength: 400}
+              severity: {type: string, enum: [critical, high, medium, low, unknown]}
+              title: {type: string}
+    SentBenchmark:
+      type: object
+      additionalProperties: false
+      required: [name, run_at, pass, fail, warn, controls]
+      properties:
+        name: {type: string, maxLength: 400}
+        node: {type: string, maxLength: 400}
+        run_at: {type: string, format: date-time}
+        pass: {type: integer}
+        fail: {type: integer}
+        warn: {type: integer}
+        controls:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [id, severity, title]
+            properties:
+              id: {type: string, maxLength: 400}
+              severity: {type: string, enum: [critical, high, medium, low, unknown]}
+              title: {type: string}
+              warn: {type: boolean}

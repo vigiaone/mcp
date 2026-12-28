@@ -1,0 +1,520 @@
+openapi: 3.1.0
+info:
+  title: atualiza API
+  version: "1"
+  summary: Which images run behind their upstream, from atualiza's last round; web monitors and "run now" can be written.
+  description: |
+    Every route needs a token (`Authorization: Bearer atualiza_...`) or a signed-in session:
+    the report says what runs where. Reading needs the `read` scope (every token made
+    without scopes has it).
+
+    Writes (decision 0004) need a Bearer token holding the route's scope (`monitors:write`,
+    `runs:write`); a browser session never writes. They are what the CLI and the MCP server
+    use: web monitors (the same as the ones added on the page) and "run now". What the
+    config file sets is read-only: a monitor with a file's project name or image pattern
+    answers 409 `managed_by_file`; change it in the file. Channels, credentials and the
+    schedule stay on the page (their secrets are sealed for the worker in the browser).
+
+    A JSON version address (`current: json:https://...#field`) may carry a token: it is
+    returned whole only to a token holding `monitors:write` (or an editor's session);
+    other readers get the scheme and host. Sending the shortened form back in a `PUT`
+    keeps the stored address.
+
+    Shape shared by every app of the family (open/gcn/goweb, package api, decision 0009):
+    JSON objects that carry `version`; lists under their own name with `total`, `limit` and
+    `offset`; times in RFC 3339 UTC or `null`; errors as `{"error", "message", "fields"}`.
+  license:
+    name: MIT
+    identifier: MIT
+servers:
+  - url: /
+security:
+  - bearer: []
+tags:
+  - name: report
+  - name: monitors
+  - name: worker
+  - name: meta
+paths:
+  /api/v1/items:
+    get:
+      tags: [report]
+      operationId: listItems
+      summary: Every image of the last round, one per place it runs
+      parameters:
+        - name: status
+          in: query
+          schema: {type: string, enum: [OK, BEHIND, LATEST-ONLY, FLOATING, LATEST, DIGEST, CUSTOM, CUSTOM-BEHIND, LOCAL, "?"]}
+        - name: level
+          in: query
+          schema: {type: string, enum: [patch, minor, major, pin]}
+        - name: source
+          in: query
+          description: "k8s (Git), ssh (probe), watch (file), web (page), kube (kubeconfig)."
+          schema: {type: string, enum: [k8s, ssh, watch, web, kube]}
+        - name: where
+          in: query
+          description: Part of the place (app, host or host/guest).
+          schema: {type: string, maxLength: 200}
+        - name: image
+          in: query
+          description: Part of the image name.
+          schema: {type: string, maxLength: 200}
+        - name: actionable
+          in: query
+          description: "1: only what needs action (BEHIND, CUSTOM-BEHIND, FLOATING, LATEST)."
+          schema: {type: string, enum: ["1"]}
+        - name: new
+          in: query
+          description: "1: only what was announced since the last daily report."
+          schema: {type: string, enum: ["1"]}
+        - $ref: "#/components/parameters/limit"
+        - $ref: "#/components/parameters/offset"
+      responses:
+        "200":
+          description: A page of items.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/List"
+                  - type: object
+                    required: [version, round_at, items]
+                    properties:
+                      version: {type: string}
+                      round_at: {$ref: "#/components/schemas/Time"}
+                      items:
+                        type: array
+                        items: {$ref: "#/components/schemas/Item"}
+        "400": {$ref: "#/components/responses/BadParameter"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "503": {$ref: "#/components/responses/NoRound"}
+        "500": {$ref: "#/components/responses/Internal"}
+  /api/v1/updates:
+    get:
+      tags: [report]
+      operationId: listUpdates
+      summary: What the report page shows
+      description: One line per image:tag that needs action, with every place it runs; major first. Not paged.
+      responses:
+        "200":
+          description: The updates.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [version, round_at, images, notes, updates]
+                properties:
+                  version: {type: string}
+                  round_at: {$ref: "#/components/schemas/Time"}
+                  images: {type: integer, description: Items in the round, actionable or not.}
+                  notes:
+                    type: array
+                    description: What the round could not read (a source down, a host without access).
+                    items: {type: string}
+                  updates:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        image: {type: string}
+                        tag: {type: string}
+                        latest: {type: string}
+                        status: {type: string}
+                        level: {type: string}
+                        pin: {type: string, description: "FLOATING: the full tag to pin."}
+                        data: {type: boolean, description: The app keeps state (a database or volume).}
+                        new: {type: boolean}
+                        where:
+                          type: array
+                          items: {type: string}
+                        sources:
+                          type: array
+                          items: {type: string}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "503": {$ref: "#/components/responses/NoRound"}
+        "500": {$ref: "#/components/responses/Internal"}
+  /api/v1/monitors:
+    get:
+      tags: [monitors]
+      operationId: listMonitors
+      summary: The rules and projects added on the page
+      responses:
+        "200":
+          description: Every monitor (not paged).
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [version, monitors]
+                properties:
+                  version: {type: string}
+                  monitors:
+                    type: array
+                    items: {$ref: "#/components/schemas/Monitor"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "500": {$ref: "#/components/responses/Internal"}
+    post:
+      tags: [monitors]
+      operationId: createMonitor
+      summary: Add a web monitor (as the page's form does)
+      security:
+        - bearer: [monitors:write]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/MonitorWrite"}
+      responses:
+        "201": {$ref: "#/components/responses/OneMonitor"}
+        "400": {$ref: "#/components/responses/BadBody"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "422": {$ref: "#/components/responses/Invalid"}
+        "500": {$ref: "#/components/responses/Internal"}
+  /api/v1/monitors/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: {type: string, maxLength: 40}
+    get:
+      tags: [monitors]
+      operationId: getMonitor
+      summary: One web monitor
+      responses:
+        "200": {$ref: "#/components/responses/OneMonitor"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "500": {$ref: "#/components/responses/Internal"}
+    put:
+      tags: [monitors]
+      operationId: putMonitor
+      summary: Replace a web monitor's settings (paused included); id, type, author and creation time do not change
+      security:
+        - bearer: [monitors:write]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/MonitorWrite"}
+      responses:
+        "200": {$ref: "#/components/responses/OneMonitor"}
+        "400": {$ref: "#/components/responses/BadBody"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "422": {$ref: "#/components/responses/Invalid"}
+        "500": {$ref: "#/components/responses/Internal"}
+    delete:
+      tags: [monitors]
+      operationId: deleteMonitor
+      summary: Remove a web monitor
+      security:
+        - bearer: [monitors:write]
+      responses:
+        "204": {description: Removed.}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "500": {$ref: "#/components/responses/Internal"}
+  /api/v1/runs:
+    post:
+      tags: [worker]
+      operationId: runNow
+      summary: Queue a round or the report now; the worker runs it
+      security:
+        - bearer: [runs:write]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [kind]
+              additionalProperties: false
+              properties:
+                kind: {type: string, enum: [round, report]}
+      responses:
+        "202":
+          description: Queued.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [version, queued, kind, at]
+                properties:
+                  version: {type: string}
+                  queued: {type: boolean}
+                  kind: {type: string}
+                  at: {$ref: "#/components/schemas/Time"}
+        "400": {$ref: "#/components/responses/BadBody"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "422": {$ref: "#/components/responses/Invalid"}
+        "500": {$ref: "#/components/responses/Internal"}
+    get:
+      tags: [worker]
+      operationId: listRuns
+      summary: The worker's latest jobs, newest first
+      parameters:
+        - $ref: "#/components/parameters/limit"
+      responses:
+        "200":
+          description: The latest jobs.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [version, runs]
+                properties:
+                  version: {type: string}
+                  runs:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: {type: integer}
+                        kind: {type: string, description: "round, report, test, import..."}
+                        state: {type: string}
+                        attempts: {type: integer}
+                        created_by: {type: string}
+                        run_at: {$ref: "#/components/schemas/Time"}
+                        started_at: {$ref: "#/components/schemas/Time"}
+                        finished_at: {$ref: "#/components/schemas/Time"}
+                        result: {type: string}
+        "400": {$ref: "#/components/responses/BadParameter"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "500": {$ref: "#/components/responses/Internal"}
+  /api/v1/config:
+    get:
+      tags: [meta]
+      operationId: config
+      summary: The config file as the worker last read it
+      description: "`reported` is false before the worker's first report; `stale` when it stopped reporting (over 5 minutes). `error` (the refusal's text, which may quote a line) only for a token holding `monitors:write` or an editor; `refused` for everyone."
+      responses:
+        "200":
+          description: The file's state and its lists, as lines.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [version, reported]
+                properties:
+                  version: {type: string}
+                  reported: {type: boolean}
+                  stale: {type: boolean}
+                  config:
+                    type: object
+                    properties:
+                      path: {type: string, description: "ATUALIZA_CONFIG; empty with the three text files"}
+                      digest: {type: string}
+                      loaded_at: {$ref: "#/components/schemas/Time"}
+                      from_last_good: {type: boolean}
+                      refused: {type: boolean}
+                      error: {type: string}
+                      error_at: {$ref: "#/components/schemas/Time"}
+                      rules: {type: array, items: {type: string}}
+                      watch: {type: array, items: {type: string}}
+                      targets: {type: integer}
+                      skips: {type: integer}
+                      seen_at: {$ref: "#/components/schemas/Time"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "500": {$ref: "#/components/responses/Internal"}
+  /api/v1/health:
+    get:
+      tags: [meta]
+      operationId: health
+      summary: The app's health in the family's common format
+      description: "`checks`: `worker` (seen in the last 2 minutes), `last_round` (within twice the schedule's interval) and, with ATUALIZA_CONFIG, `config` (degraded while the worker refuses the file or runs on its last accepted copy)."
+      responses:
+        "200":
+          description: ok or degraded.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Health"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "503":
+          description: down (the database does not answer).
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Health"}
+  /api/v1/openapi.json:
+    get:
+      tags: [meta]
+      operationId: openapi
+      summary: This document, as JSON
+      security: []
+      responses:
+        "200":
+          description: The OpenAPI 3.1 document.
+          content:
+            application/json:
+              schema: {type: object}
+components:
+  securitySchemes:
+    bearer:
+      type: http
+      scheme: bearer
+      description: "`atualiza_<id>_<secret>`, made with `atualiza token add <name> [--days N] [--scope S]...` in the web container. Without `--scope` it only reads; a writer needs `--scope read` too if it reads."
+  parameters:
+    limit:
+      name: limit
+      in: query
+      schema: {type: integer, minimum: 1, maximum: 200, default: 50}
+    offset:
+      name: offset
+      in: query
+      schema: {type: integer, minimum: 0, maximum: 1000000, default: 0}
+  responses:
+    BadParameter:
+      description: A parameter out of range (`bad_parameter`).
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Problem"}
+    Unauthorized:
+      description: No token, or a bad or expired one (`unauthorized`); 429 after repeated bad tokens.
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Problem"}
+    NoRound:
+      description: No round has run yet (`unavailable`).
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Problem"}
+    Internal:
+      description: Logged by the app; the answer never carries the detail.
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Problem"}
+    BadBody:
+      description: Not one JSON object with known fields only (`bad_parameter`).
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Problem"}
+    Forbidden:
+      description: The token lacks the route's scope, or a browser session tried to write.
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Problem"}
+    NotFound:
+      description: No such monitor (`not_found`).
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Problem"}
+    Conflict:
+      description: |
+        `managed_by_file`: the config file has this project name or image pattern, change it
+        there. `name_taken`: a web monitor has it. `too_many`: 500 web monitors at most.
+        `already_queued`: a round or report asked for by hand is waiting or running.
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Problem"}
+    Invalid:
+      description: The monitor did not pass the page's checks, or the type changed (`invalid`).
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Problem"}
+    OneMonitor:
+      description: The monitor as stored now.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [version, monitor]
+            properties:
+              version: {type: string}
+              monitor: {$ref: "#/components/schemas/Monitor"}
+  schemas:
+    Monitor:
+      type: object
+      properties:
+        id: {type: string}
+        type: {type: string, enum: [image, project]}
+        pattern: {type: string}
+        name: {type: string}
+        kind: {type: string}
+        build: {type: string}
+        target: {type: string}
+        current: {type: string}
+        note: {type: string}
+        paused: {type: boolean}
+        author: {type: string, description: "the page's account, or token:<name>"}
+        created_at: {$ref: "#/components/schemas/Time"}
+    MonitorWrite:
+      type: object
+      description: |
+        A line of the rules (`type: image`: pattern, kind, build, target) or of the watch list
+        (`type: project`: name, current, kind, target), checked as the page checks it: no
+        spaces, https to a public host, no `custom` kind (that one is the file's). `target`
+        takes the rules' form (`owner/repo`, `https://host|owner/repo`) or a repository URL.
+        A project name and an image pattern are unique among the web monitors, without
+        regard to case.
+      required: [type, kind]
+      additionalProperties: false
+      properties:
+        type: {type: string, enum: [image, project]}
+        pattern: {type: string, maxLength: 300}
+        kind: {type: string, description: "image: github, hub, gitea, gitlab, helm, build, latest-only, ignore; project: github, hub, gitea, gitlab, helm"}
+        build: {type: string, description: "kind build: where the base version's releases are"}
+        target: {type: string, maxLength: 300}
+        name: {type: string, maxLength: 300}
+        current: {type: string, maxLength: 300, description: "a version, or json:https://host/path#field"}
+        note: {type: string, maxLength: 200}
+        paused: {type: boolean}
+    Time:
+      description: RFC 3339 in UTC, or null when unknown.
+      oneOf:
+        - {type: string, format: date-time}
+        - {type: "null"}
+    List:
+      type: object
+      required: [total, limit, offset]
+      properties:
+        total: {type: integer}
+        limit: {type: integer}
+        offset: {type: integer}
+    Problem:
+      type: object
+      required: [error]
+      properties:
+        error: {type: string}
+        message: {type: string}
+    Health:
+      type: object
+      required: [app, version, status, checks]
+      properties:
+        app: {type: string}
+        version: {type: string}
+        status: {type: string, enum: [ok, degraded, down]}
+        checks:
+          type: object
+          additionalProperties:
+            type: object
+            required: [status]
+            properties:
+              status: {type: string, enum: [ok, degraded, down]}
+              detail: {type: string}
+              at: {$ref: "#/components/schemas/Time"}
+    Item:
+      type: object
+      required: [image, tag, status, source, where, actionable, new]
+      properties:
+        image: {type: string}
+        tag: {type: string}
+        status: {type: string}
+        latest: {type: string}
+        level: {type: string, enum: [patch, minor, major, pin]}
+        pin: {type: string}
+        source: {type: string}
+        where: {type: string}
+        namespace: {type: string}
+        container: {type: string}
+        compose: {type: string}
+        data: {type: string, description: "db, pvc or db,pvc: the app keeps state."}
+        infra: {type: boolean}
+        actionable: {type: boolean}
+        new: {type: boolean}
