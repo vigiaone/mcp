@@ -148,6 +148,17 @@ Found a security problem? Write to contato@gutocarvalho.net, not in a public iss
 `registry.gutocarvalho.net/images/vigia-mcp`, for amd64 and arm64, without an account. Pin `X.Y.Z-BUILD`, which never
 changes; `X.Y.Z` moves when that version is built again, and `latest` with every version.
 
+**What is inside: the SBOM.** Each image carries the list of the packages and Go modules in it (SPDX), one per
+platform, attached in the registry. To read it without pulling the image:
+
+```sh
+docker buildx imagetools inspect registry.gutocarvalho.net/images/vigia-mcp:latest \
+  --format '{{json (index .SBOM "linux/amd64").SPDX}}' > vigia-mcp.spdx.json
+```
+
+`trivy sbom vigia-mcp.spdx.json` lists the vulnerabilities known today in the Go modules. For the packages of the base
+image too, scan the image itself: `trivy image registry.gutocarvalho.net/images/vigia-mcp:latest`.
+
 ## Development
 
 Go, the official MCP SDK and nothing else at run time.
