@@ -72,13 +72,13 @@ REGISTRA_URL=https://registra.example.org
 **3. Try it**: one line per module.
 
 ```sh
-docker run --rm --env-file ~/.config/vigia-mcp.env registry.gutocarvalho.net/images/vigia-mcp:0.1.0 check
+docker run --rm --env-file ~/.config/vigia-mcp.env registry.gutocarvalho.net/images/vigia-mcp:0.2.0 check
 ```
 
 **4. Tell the agent.** In Claude Code:
 
 ```sh
-claude mcp add --scope user vigia -- docker run -i --rm --env-file ~/.config/vigia-mcp.env registry.gutocarvalho.net/images/vigia-mcp:0.1.0
+claude mcp add --scope user vigia -- docker run -i --rm --env-file ~/.config/vigia-mcp.env registry.gutocarvalho.net/images/vigia-mcp:0.2.0
 ```
 
 Most of the others take this JSON; write the whole path, since `~` may not work there:
@@ -89,7 +89,7 @@ Most of the others take this JSON; write the whole path, since `~` may not work 
     "vigia": {
       "command": "docker",
       "args": ["run", "-i", "--rm", "--env-file", "/home/you/.config/vigia-mcp.env",
-               "registry.gutocarvalho.net/images/vigia-mcp:0.1.0"]
+               "registry.gutocarvalho.net/images/vigia-mcp:0.2.0"]
     }
   }
 }
@@ -100,7 +100,7 @@ tokens over by name, and the addresses come from its modules file:
 
 ```sh
 bin/secret run CENTRALIZA_TOKEN RASTREIA_TOKEN -- docker run -i --rm -e CENTRALIZA_TOKEN -e RASTREIA_TOKEN \
-  -v ~/.config/vigia-agent/modules:/modules:ro -e VIGIA_MCP_MODULES=/modules registry.gutocarvalho.net/images/vigia-mcp:0.1.0
+  -v ~/.config/vigia-agent/modules:/modules:ro -e VIGIA_MCP_MODULES=/modules registry.gutocarvalho.net/images/vigia-mcp:0.2.0
 ```
 
 ## Settings
@@ -152,12 +152,12 @@ changes; `X.Y.Z` moves when that version is built again, and `latest` with every
 platform, attached in the registry. To read it without pulling the image:
 
 ```sh
-docker buildx imagetools inspect registry.gutocarvalho.net/images/vigia-mcp:0.1.0 \
+docker buildx imagetools inspect registry.gutocarvalho.net/images/vigia-mcp:0.2.0 \
   --format '{{json (index .SBOM "linux/amd64").SPDX}}' > vigia-mcp.spdx.json
 ```
 
 `trivy sbom vigia-mcp.spdx.json` lists the vulnerabilities known today in the Go modules. For the packages of the base
-image too, scan the image itself: `trivy image registry.gutocarvalho.net/images/vigia-mcp:0.1.0`.
+image too, scan the image itself: `trivy image registry.gutocarvalho.net/images/vigia-mcp:0.2.0`.
 
 ## Development
 
