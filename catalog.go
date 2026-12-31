@@ -167,6 +167,14 @@ var catalog = []module{
 			cluster := text("cluster", "one cluster, by its name in `summary`")
 			return []question{
 				{what: "summary", path: "/summary", desc: "each cluster as of its last collection, and what changed"},
+				{what: "groups", path: "/groups", list: "groups", desc: "what to solve, worst first: one group per image or rule; start here", params: paged(cluster,
+					one("kind", "one kind", "VULN", "SECRET", "CONFIG", "RBAC", "NODE", "COMPL"),
+					one("list", "what to solve, or the same vulnerabilities by the system that images share (never add the two)", "solve", "systems"))},
+				{what: "problems", path: "/problems", list: "problems", desc: "the open findings by CVE or rule, whatever the number of packages and images", params: paged(cluster,
+					one("kind", "one kind", "VULN", "SECRET", "CONFIG", "RBAC", "NODE", "COMPL"),
+					one("severity", "one severity", "critical", "high", "medium", "low", "unknown"),
+					text("resource", "exactly this image or resource (a group's `name`)"), text("ident", "exactly this CVE, check, rule or control"),
+					text("system", "the packages of the images on this system, such as `debian 13`"), flag("fixable", "only what a newer version fixes"))},
 				{what: "findings", path: "/findings", list: "findings", desc: "the findings, worst first (the open ones when `state` is left out)", params: paged(cluster,
 					one("state", "one state", "open", "ignored", "excepted", "gone", "all"),
 					one("kind", "one kind", "VULN", "SECRET", "CONFIG", "RBAC", "NODE", "COMPL"),

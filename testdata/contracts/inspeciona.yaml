@@ -72,6 +72,95 @@ paths:
         "401": {$ref: "#/components/responses/Unauthorized"}
         "429": {$ref: "#/components/responses/TooMany"}
         "500": {$ref: "#/components/responses/Internal"}
+  /api/v1/groups:
+    get:
+      tags: [read]
+      operationId: listGroups
+      summary: What to solve, worst first; start here
+      description: |
+        The open findings gathered by what is done about them: one group per image (VULN, SECRET)
+        or per rule (the other kinds). Each finding is in exactly one group of `list=solve`.
+        `list=systems` looks at the same vulnerabilities by the system ("debian 13") that two
+        images or more share: it repeats findings of the first list, never add them up.
+      parameters:
+        - $ref: "#/components/parameters/cluster"
+        - name: kind
+          in: query
+          schema: {type: string, enum: [VULN, SECRET, CONFIG, RBAC, NODE, COMPL]}
+        - name: list
+          in: query
+          schema: {type: string, enum: [solve, systems], default: solve}
+        - $ref: "#/components/parameters/limit"
+        - $ref: "#/components/parameters/offset"
+      responses:
+        "200":
+          description: A page of the list.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/List"
+                  - type: object
+                    required: [version, groups]
+                    properties:
+                      version: {type: string}
+                      groups:
+                        type: array
+                        items: {$ref: "#/components/schemas/Group"}
+        "400": {$ref: "#/components/responses/BadParameter"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "429": {$ref: "#/components/responses/TooMany"}
+        "500": {$ref: "#/components/responses/Internal"}
+  /api/v1/problems:
+    get:
+      tags: [read]
+      operationId: listProblems
+      summary: The open findings by CVE or rule, whatever the number of packages and images
+      parameters:
+        - $ref: "#/components/parameters/cluster"
+        - name: kind
+          in: query
+          schema: {type: string, enum: [VULN, SECRET, CONFIG, RBAC, NODE, COMPL]}
+        - name: severity
+          in: query
+          schema: {type: string, enum: [critical, high, medium, low, unknown]}
+        - name: resource
+          in: query
+          description: Exactly this image or resource (a group's `name`).
+          schema: {type: string, maxLength: 400}
+        - name: ident
+          in: query
+          description: Exactly this CVE, check, rule or control.
+          schema: {type: string, maxLength: 400}
+        - name: system
+          in: query
+          description: The system packages of the images on this system, such as `debian 13`.
+          schema: {type: string, maxLength: 400}
+        - name: fixable
+          in: query
+          description: Only with a version that fixes it.
+          schema: {type: string, enum: ["1"]}
+        - $ref: "#/components/parameters/limit"
+        - $ref: "#/components/parameters/offset"
+      responses:
+        "200":
+          description: A page of the list.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/List"
+                  - type: object
+                    required: [version, problems]
+                    properties:
+                      version: {type: string}
+                      problems:
+                        type: array
+                        items: {$ref: "#/components/schemas/GroupedProblem"}
+        "400": {$ref: "#/components/responses/BadParameter"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "429": {$ref: "#/components/responses/TooMany"}
+        "500": {$ref: "#/components/responses/Internal"}
   /api/v1/findings:
     get:
       tags: [read]
@@ -88,6 +177,14 @@ paths:
         - name: severity
           in: query
           schema: {type: string, enum: [critical, high, medium, low, unknown]}
+        - name: resource
+          in: query
+          description: Exactly this image or resource.
+          schema: {type: string, maxLength: 400}
+        - name: ident
+          in: query
+          description: Exactly this CVE, check, rule or control.
+          schema: {type: string, maxLength: 400}
         - name: q
           in: query
           description: Part of the image or resource, the CVE or check, or the package.
@@ -523,7 +620,7 @@ components:
         total: {type: integer, description: Items in the whole list.}
         limit: {type: integer}
         offset: {type: integer}
-    Problem:
+    GroupedProblem:
       type: object
       required: [error]
       properties:
@@ -576,13 +673,14 @@ components:
         totals: {$ref: "#/components/schemas/Counts"}
     Cluster:
       type: object
-      required: [name, last_collection, open, new, by_severity, by_kind, to_rebuild, appeared, resolved]
+      required: [name, last_collection, groups, open, new, by_severity, by_kind, to_rebuild, appeared, resolved]
       properties:
         name: {type: string}
         last_collection:
           oneOf:
             - {$ref: "#/components/schemas/Collection"}
             - {type: "null"}
+        groups: {$ref: "#/components/schemas/GroupCount"}
         open: {type: integer}
         new: {type: integer, description: Open and not there at the first collection.}
         by_severity: {type: object, additionalProperties: {type: integer}}
@@ -599,6 +697,47 @@ components:
         findings: {type: integer, description: Critical and high.}
         critical: {type: integer}
         fixable: {type: integer}
+    GroupCount:
+      type: object
+      required: [total, critical, by_kind]
+      properties:
+        total: {type: integer, description: Groups of `GET /groups`.}
+        critical: {type: integer, description: Groups with something critical.}
+        by_kind: {type: object, additionalProperties: {type: integer}}
+    Group:
+      type: object
+      required: [cluster, by, kind, name, title, severity, problems, critical, high, fixable, findings, resources, workloads, workloads_total, systems, own]
+      properties:
+        cluster: {type: string}
+        by: {type: string, enum: [image, rule, system]}
+        kind: {type: string, enum: [VULN, SECRET, CONFIG, RBAC, NODE, COMPL]}
+        name: {type: string, description: "The image without its tag, the rule, or the system."}
+        title: {type: string, description: "A rule's title."}
+        severity: {type: string, enum: [critical, high, medium, low, unknown], description: The worst in the group.}
+        problems: {type: integer, description: Different CVEs or rules.}
+        critical: {type: integer, description: Problems that are critical.}
+        high: {type: integer}
+        fixable: {type: integer, description: Problems with a version that fixes them.}
+        findings: {type: integer, description: The findings gathered in the group.}
+        resources: {type: integer, description: Images or resources with it.}
+        workloads: {type: array, maxItems: 100, items: {type: string}, description: What runs these images; the first 100.}
+        workloads_total: {type: integer}
+        systems: {type: array, items: {type: string}, description: The exact systems of these images.}
+        own: {type: boolean, description: One of your own images (`own_images`).}
+    Problem:
+      type: object
+      required: [kind, ident, severity, title, packages, packages_total, fixed, resources, resources_total, findings]
+      properties:
+        kind: {type: string, enum: [VULN, SECRET, CONFIG, RBAC, NODE, COMPL]}
+        ident: {type: string}
+        severity: {type: string, enum: [critical, high, medium, low, unknown]}
+        title: {type: string}
+        packages: {type: array, maxItems: 100, items: {type: string}, description: "The packages, or the files of a secret; the first 100."}
+        packages_total: {type: integer}
+        fixed: {type: array, maxItems: 100, items: {type: string}, description: The versions that fix it.}
+        resources: {type: array, maxItems: 100, items: {type: string}, description: The first 100.}
+        resources_total: {type: integer}
+        findings: {type: integer}
     Finding:
       type: object
       required: [id, cluster, kind, severity, resource, ident, package, installed, fixed, title, state, baseline, first_seen, last_seen, gone_at, ignored_by]

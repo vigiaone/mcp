@@ -64,6 +64,10 @@ paths:
           in: query
           description: "1: only what needs action (BEHIND, CUSTOM-BEHIND, FLOATING, LATEST)."
           schema: {type: string, enum: ["1"]}
+        - name: quiet
+          in: query
+          description: "1: only the infrastructure images checked for the API alone (worker.infra_api)."
+          schema: {type: string, enum: ["1"]}
         - name: new
           in: query
           description: "1: only what was announced since the last daily report."
@@ -515,6 +519,7 @@ components:
         container: {type: string}
         compose: {type: string}
         data: {type: string, description: "db, pvc or db,pvc: the app keeps state."}
-        infra: {type: boolean}
+        infra: {type: boolean, description: "A database, cache or base image."}
+        quiet: {type: boolean, description: "Infrastructure checked for the API alone (worker.infra_api): in no message, page or count, nor in /updates; never actionable, status says if it is behind."}
         actionable: {type: boolean}
         new: {type: boolean}
